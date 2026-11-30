@@ -11,6 +11,10 @@ const statuses = [
   "awaiting_claim_review",
   "approved_for_pickup",
   "resolved",
+  "pending_review",
+  "rejected",
+  "hidden",
+  "removed",
 ];
 
 function asyncHandler(handler) {
@@ -67,8 +71,11 @@ router.get("/items", asyncHandler(async (req, res) => {
 
   const conditions = [];
   const values = [];
-  if (status === "active") conditions.push("status <> 'resolved'");
-  if (status !== "active" && status !== "all") {
+  if (status === "active") conditions.push("status <> 'resolved'", "moderation_status NOT IN ('removed', 'hidden', 'rejected')");
+  if (["pending_review", "rejected", "hidden", "removed"].includes(status)) {
+    conditions.push("moderation_status = ?");
+    values.push(status);
+  } else if (status !== "active" && status !== "all") {
     conditions.push("status = ?");
     values.push(status);
   }
@@ -93,6 +100,74 @@ router.get("/items", asyncHandler(async (req, res) => {
   const claimsByItem = new Map(items.map((item) => [String(item.id), []]));
   for (const claim of claims) claimsByItem.get(String(claim.item_id))?.push(claim);
   res.json({ items: items.map((item) => ({ ...item, claims: claimsByItem.get(String(item.id)) })) });
+}));
+
+router.patch("/items/:id/moderation", asyncHandler(async (req, res) => {
+  const id = parseId(req.params.id);
+  if (!id) throw invalid("Item ID is invalid.");
+  const action = req.body?.action;
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 1000) : null;
+  if (!["approve", "reject", "hide", "remove"].includes(action)) {
+    throw invalid("Moderation action must be approve, reject, hide, or remove.");
+  }
+  if (["reject", "hide", "remove"].includes(action) && !reason) {
+    throw invalid("A moderation reason is required.");
+  }
+  const moderationStatus = action === "approve" ? "published"
+    : action === "reject" ? "rejected"
+      : action === "hide" ? "hidden" : "removed";
+  const [result] = await pool.execute(
+    "UPDATE items SET moderation_status = ?, moderation_reason = ? WHERE id = ?",
+    [moderationStatus, reason, id],
+  );
+  if (!result.affectedRows) throw conflict("Listing not found.");
+  await pool.execute(
+    "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing', ?, ?, ?)",
+    [req.staffSession.session.userId, req.staffSession.session.username, String(id), action, reason],
+  );
+  res.json({ item: { id, moderation_status: moderationStatus, moderation_reason: reason } });
+}));
+
+router.get("/revisions", asyncHandler(async (req, res) => {
+  const [revisions] = await pool.execute(
+    `SELECT r.*, i.title AS current_title
+     FROM listing_revisions r JOIN items i ON i.id = r.item_id
+     WHERE r.status = 'pending_review' ORDER BY r.created_at DESC LIMIT 300`,
+  );
+  res.json({ revisions });
+}));
+
+router.patch("/revisions/:id/moderation", asyncHandler(async (req, res) => {
+  const revisionId = parseId(req.params.id);
+  if (!revisionId) throw invalid("Revision ID is invalid.");
+  const action = req.body?.action;
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 1000) : null;
+  if (!["approve", "reject"].includes(action)) throw invalid("Revision action must be approve or reject.");
+  if (action === "reject" && !reason) throw invalid("A moderation reason is required.");
+  const [revisions] = await pool.execute(
+    "SELECT * FROM listing_revisions WHERE id = ? AND status = 'pending_review'",
+    [revisionId],
+  );
+  const revision = revisions[0];
+  if (!revision) throw conflict("Pending revision not found.");
+  if (action === "approve") {
+    await pool.execute(
+      `UPDATE items SET title = ?, description = ?, category = ?, location = ?, event_date = ?,
+       public_name = ?, public_contact = ?, photo_url = ?, moderation_status = 'published', moderation_reason = NULL
+       WHERE id = ?`,
+      [revision.title, revision.description, revision.category, revision.location, revision.event_date,
+       revision.public_name, revision.public_contact, revision.photo_url, revision.item_id],
+    );
+  }
+  await pool.execute(
+    "UPDATE listing_revisions SET status = ?, moderation_reason = ? WHERE id = ?",
+    [action === "approve" ? "approved" : "rejected", reason, revisionId],
+  );
+  await pool.execute(
+    "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing_revision', ?, ?, ?)",
+    [req.staffSession.session.userId, req.staffSession.session.username, String(revisionId), action, reason],
+  );
+  res.json({ revision: { id: revisionId, status: action === "approve" ? "approved" : "rejected" } });
 }));
 
 router.patch("/items/:id/receive", asyncHandler(async (req, res) => {

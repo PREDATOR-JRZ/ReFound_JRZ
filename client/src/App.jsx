@@ -17,6 +17,10 @@ const itemStatusLabels = {
   awaiting_claim_review: "Awaiting claim review",
   approved_for_pickup: "Approved for pickup",
   resolved: "Resolved",
+  pending_review: "Pending review",
+  rejected: "Rejected",
+  hidden: "Hidden",
+  removed: "Removed",
 };
 
 function todayDate() {
@@ -27,6 +31,7 @@ function todayDate() {
 async function apiRequest(path, options = {}) {
   const response = await fetch(`${apiUrl}${path}`, {
     ...options,
+    credentials: "include",
     headers: {
       ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...options.headers,
@@ -179,6 +184,82 @@ function SuccessToast({ message, onClose }) {
 }
 
 function ItemCard({ item, onClaim }) {
+  const [chatError, setChatError] = useState("");
+  const [chatStarted, setChatStarted] = useState("");
+  const [conversationId, setConversationId] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [chatMessage, setChatMessage] = useState("");
+  const [reportReason, setReportReason] = useState("");
+
+  async function startChat() {
+    setChatError("");
+    setChatStarted("");
+    try {
+      const result = await apiRequest("/chat/conversations", {
+        method: "POST",
+        body: JSON.stringify({ itemId: item.id }),
+      });
+      setConversationId(result.conversationId);
+      setChatStarted("Private chat opened. Guest access remains in this browser.");
+    } catch (requestError) {
+      setChatError(requestError.message);
+    }
+
+    async function loadChat() {
+      if (!conversationId) return;
+      try {
+        const result = await apiRequest(`/chat/conversations/${conversationId}/messages`);
+        setMessages(result.messages);
+        setChatError("");
+      } catch (requestError) {
+        setChatError(requestError.message);
+      }
+    }
+
+    async function sendChat(event) {
+      event.preventDefault();
+      if (!conversationId || !chatMessage.trim()) return;
+      try {
+        await apiRequest(`/chat/conversations/${conversationId}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ message: chatMessage }),
+        });
+        setChatMessage("");
+        await loadChat();
+      } catch (requestError) {
+        setChatError(requestError.message);
+      }
+    }
+
+    async function reportChat() {
+      if (!conversationId || !reportReason.trim()) {
+        setChatError("Enter a reason to report this chat.");
+        return;
+      }
+      try {
+        await apiRequest(`/chat/conversations/${conversationId}/report`, {
+          method: "POST",
+          body: JSON.stringify({ reason: reportReason }),
+        });
+        setChatStarted("Chat reported for staff review.");
+        setChatError("");
+      } catch (requestError) {
+        setChatError(requestError.message);
+      }
+    }
+
+    async function blockChat() {
+      if (!conversationId) return;
+      try {
+        await apiRequest(`/chat/conversations/${conversationId}/block`, { method: "POST" });
+        setChatStarted("This chat was blocked.");
+        setChatError("");
+      } catch (requestError) {
+        setChatError(requestError.message);
+      }
+    }
+  }
+
   return (
     <article className="item-card">
       <div className="item-card-top">
@@ -193,6 +274,31 @@ function ItemCard({ item, onClaim }) {
         <span>⌖ {item.location}</span>
         <span>{new Date(item.event_date).toLocaleDateString()}</span>
       </div>
+      {item.public_name || item.public_contact ? (
+        <p className="public-contact-note">
+          <b>Public contact:</b> {item.public_name ? `${item.public_name} · ` : ""}{item.public_contact || "Nickname only"}
+        </p>
+      ) : null}
+      {item.public_name || item.public_contact ? <small>Visible to anyone who can view this listing.</small> : null}
+      <button className="button button-light item-action" type="button" onClick={startChat}>Chat privately about this item</button>
+      <p className="privacy-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
+      {conversationId ? (
+        <div className="claim-form">
+          <button className="button button-light" type="button" onClick={loadChat}>Load chat messages</button>
+          {messages.map((message) => <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>)}
+          <form onSubmit={sendChat}>
+            <label>Message<textarea value={chatMessage} onChange={(event) => setChatMessage(event.target.value)} rows="2" maxLength="2000" /></label>
+            <button className="button button-dark" type="submit">Send</button>
+          </form>
+          <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
+          <div className="claim-actions">
+            <button className="button button-light" type="button" onClick={reportChat}>Report chat</button>
+            <button className="button button-light" type="button" onClick={blockChat}>Block participant</button>
+          </div>
+        </div>
+      ) : null}
+      <ErrorMessage>{chatError}</ErrorMessage>
+      <SuccessMessage>{chatStarted}</SuccessMessage>
       {item.type === "found" ? (
         <button className="button button-dark item-action" type="button" disabled={item.status === "approved_for_pickup"} onClick={() => onClaim(item)}>
           {item.status === "approved_for_pickup" ? "Pickup already approved" : "This could be mine"}
@@ -495,7 +601,7 @@ function ReportPage() {
         body: form,
       });
       setCreated(item);
-      setToastMessage("Your report was recorded successfully.");
+      setToastMessage("Your report was submitted for moderator approval.");
       formElement.reset();
       setPhoto(null);
       setPhotoError("");
@@ -587,8 +693,10 @@ function ReportPage() {
           <label>Date<input name="eventDate" type="date" required max={todayDate()} defaultValue={todayDate()} /></label>
           <label>Your name<input name="contactName" required maxLength="100" /></label>
           <label>Your email<input name="contactEmail" type="email" required maxLength="254" /></label>
+          <label className="form-wide">Public display name <span className="optional-label">(optional)</span><input name="publicName" maxLength="100" placeholder="A nickname; do not use sensitive details" /></label>
+          <label className="form-wide">Public contact method <span className="optional-label">(optional)</span><input name="publicContact" maxLength="254" placeholder="For example, a public username or campus contact" /></label>
         </div>
-        <p className="privacy-note">Contact details are private and shared only with people who send a claim.</p>
+        <p className="privacy-note">The first name and email above are private. Public display name/contact information is visible to anyone who can view this listing. If it is empty, visitors can use private item chat.</p>
         <ErrorMessage>{error}</ErrorMessage>
         <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish report"} <ArrowIcon /></button>
       </form>

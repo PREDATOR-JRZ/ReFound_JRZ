@@ -8,7 +8,7 @@ const { scoreMatch } = require("../lib/matching");
 
 const router = express.Router();
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const publicFields = "id, type, title, description, category, location, event_date, status, photo_url, created_at";
+const publicFields = "id, type, title, description, category, location, event_date, status, moderation_status, moderation_reason, photo_url, public_name, public_contact, created_at";
 const uploadsDirectory = path.join(__dirname, "..", "..", "uploads");
 const photoExtensions = {
   "image/jpeg": ".jpg",
@@ -28,7 +28,7 @@ const photoUpload = multer({
       callback(null, `${crypto.randomBytes(16).toString("hex")}${photoExtensions[file.mimetype]}`);
     },
   }),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 8, parts: 9, fieldSize: 4000 },
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 20, parts: 21, fieldSize: 4000 },
   fileFilter(_req, file, callback) {
     if (!photoExtensions[file.mimetype]) {
       return callback(invalid("Choose a JPG, PNG, or WebP photo."));
@@ -92,7 +92,7 @@ router.get("/", asyncHandler(async (req, res) => {
   if (q !== undefined && (typeof q !== "string" || q.length > 100)) throw invalid("Search must be at most 100 characters.");
   if (category !== undefined && (typeof category !== "string" || category.length > 60)) throw invalid("Category must be at most 60 characters.");
 
-  const conditions = ["status <> 'resolved'"];
+  const conditions = ["moderation_status = 'published'", "status <> 'resolved'"];
   const values = [];
   if (type) {
     conditions.push("type = ?");
@@ -125,8 +125,10 @@ router.post("/", photoUpload.single("photo"), asyncHandler(async (req, res) => {
     const description = requiredText(body.description, "Description", 2000);
     const category = requiredText(body.category, "Category", 60);
     const location = requiredText(body.location, "Location", 160);
-    const contactName = requiredText(body.contactName, "Contact name", 100);
-    const contactEmail = requiredText(body.contactEmail, "Contact email", 254).toLowerCase();
+    const contactName = requiredText(body.contactName, "Private contact name", 100);
+    const contactEmail = requiredText(body.contactEmail, "Private contact email", 254).toLowerCase();
+    const publicName = typeof body.publicName === "string" ? body.publicName.trim().slice(0, 100) : "";
+    const publicContact = typeof body.publicContact === "string" ? body.publicContact.trim().slice(0, 254) : "";
     if (!emailPattern.test(contactEmail)) throw invalid("Enter a valid contact email address.");
     if (!validDate(body.eventDate)) throw invalid("Enter a valid item date.");
     if (req.file && !(await validPhoto(req.file))) throw invalid("The selected file is not a valid JPG, PNG, or WebP image.");
@@ -136,11 +138,11 @@ router.post("/", photoUpload.single("photo"), asyncHandler(async (req, res) => {
     const photoUrl = req.file ? `/uploads/${path.basename(req.file.filename)}` : null;
     const [result] = await pool.execute(
       `INSERT INTO items
-        (type, title, description, category, location, event_date, contact_name, contact_email, photo_url, management_token_hash, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (type, title, description, category, location, event_date, contact_name, contact_email, photo_url, management_token_hash, public_name, public_contact, moderation_status, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         body.type, title, description, category, location, body.eventDate, contactName, contactEmail,
-        photoUrl, tokenHash, body.type === "found" ? "with_finder" : "lost_reported",
+        photoUrl, tokenHash, publicName, publicContact, "pending_review", body.type === "found" ? "with_finder" : "lost_reported",
       ],
     );
     itemCreated = true;
@@ -156,14 +158,14 @@ router.get("/:id/matches", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
   const [items] = await pool.execute(
-    `SELECT ${publicFields} FROM items WHERE id = ? AND status NOT IN ('approved_for_pickup', 'resolved')`,
+    `SELECT ${publicFields} FROM items WHERE id = ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved')`,
     [id],
   );
   if (!items.length) return res.status(404).json({ error: "Item not found." });
 
   const [candidates] = await pool.execute(
     `SELECT ${publicFields} FROM items
-     WHERE type <> ? AND status NOT IN ('approved_for_pickup', 'resolved') AND id <> ?
+     WHERE type <> ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved') AND id <> ?
      ORDER BY created_at DESC LIMIT 300`,
     [items[0].type, id],
   );
@@ -190,7 +192,7 @@ router.post("/:id/claims", asyncHandler(async (req, res) => {
       try {
         await connection.beginTransaction();
         const [items] = await connection.execute(
-          "SELECT id, type, status FROM items WHERE id = ? AND status NOT IN ('approved_for_pickup', 'resolved') FOR UPDATE",
+          "SELECT id, type, status FROM items WHERE id = ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved') FOR UPDATE",
           [id],
         );
         if (!items.length) {
