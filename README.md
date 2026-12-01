@@ -63,7 +63,10 @@ Vite prints the frontend address, usually `http://localhost:5173`. The API runs 
 - Browse and search open items by type and keywords.
 - View up to five possible opposite-type matches based on category, location, and description.
 - Send a private claim with contact details and identifying information.
-- Public found reports are listed immediately as **With finder**; lost reports are listed as **Lost report**.
+- Staff-approved found reports are listed as **With finder**; staff-approved lost reports are listed as **Lost report**.
+- New listings remain private until staff approves them. Edits stay pending while the last approved listing remains public.
+- Listing owners may add an optional public display name or public contact method. Account emails remain private.
+- Item chat is available to guests and persists in this browser through an HttpOnly guest cookie. Clearing browser data or changing devices may remove access.
 - Claimants can submit claims before staff receives the item. Claims are reviewed by authenticated staff.
 - Staff receive found items into a recorded storage location, verify them, approve or reject claims, and mark approved returns resolved.
 - Staff can reopen resolved cases. Reporter management access is read-only; only staff can change workflow states or decide claims.

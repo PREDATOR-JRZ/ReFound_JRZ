@@ -33,6 +33,23 @@ async function initializeDatabase() {
     );
   }
 
+  if (!itemColumnNames.has("public_name")) {
+    await pool.query("ALTER TABLE items ADD COLUMN public_name VARCHAR(100) NOT NULL DEFAULT ''");
+  }
+  if (!itemColumnNames.has("public_contact")) {
+    await pool.query("ALTER TABLE items ADD COLUMN public_contact VARCHAR(254) NOT NULL DEFAULT ''");
+  }
+  if (!itemColumnNames.has("moderation_status")) {
+    await pool.query(
+      "ALTER TABLE items ADD COLUMN moderation_status ENUM('pending_review','published','rejected','hidden','removed') NOT NULL DEFAULT 'published'",
+    );
+  } else {
+    await pool.query("UPDATE items SET moderation_status = 'published' WHERE moderation_status IS NULL");
+  }
+  if (!itemColumnNames.has("moderation_reason")) {
+    await pool.query("ALTER TABLE items ADD COLUMN moderation_reason TEXT NULL");
+  }
+
   const [itemStatusColumns] = await pool.execute(
     "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items' AND COLUMN_NAME = 'status'",
   );
